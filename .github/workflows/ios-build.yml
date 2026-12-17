@@ -8,13 +8,18 @@ jobs:
   build-ios:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '17'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.10.2'
+          validate-wrappers: false
       - name: Build KMP Framework
-        run: ./gradlew :composeApp:linkReleaseFrameworkIosArm64
+        run: gradle :composeApp:linkReleaseFrameworkIosArm64
       - name: Archive & Export Unsigned IPA
         run: |
           xcodebuild -project iosApp/iosApp.xcodeproj \
@@ -26,7 +31,7 @@ jobs:
           mkdir -p Payload
           cp -r build/MeshNothing.xcarchive/Products/Applications/*.app Payload/
           zip -r MeshNothing-NothingOS.ipa Payload
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: MeshNothing-IPA
           path: MeshNothing-NothingOS.ipa
