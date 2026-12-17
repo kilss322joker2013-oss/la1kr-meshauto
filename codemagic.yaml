@@ -1,0 +1,68 @@
+workflows:
+  ios-unsigned-ipa:
+    name: Build iOS IPA (Unsigned)
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    # Секция triggering специально не добавлена: запуск вручную кнопкой
+    # Start new build, чтобы не сжигать бесплатные минуты на каждый коммит.
+    environment:
+      xcode: "16.4"
+      java: 17
+    cache:
+      cache_paths:
+        - $HOME/.gradle/caches
+    scripts:
+      - name: Build KMP Framework (Gradle 8.10.2)
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          java -version
+
+          GRADLE_VERSION="8.10.2"
+          curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
+          rm -rf "/tmp/gradle-${GRADLE_VERSION}"
+          unzip -qo /tmp/gradle.zip -d /tmp
+          rm -f /tmp/gradle.zip
+
+          "/tmp/gradle-${GRADLE_VERSION}/bin/gradle" --version
+          "/tmp/gradle-${GRADLE_VERSION}/bin/gradle" :composeApp:linkReleaseFrameworkIosArm64 --no-daemon
+
+          echo "=== KMP Framework output ==="
+          ls -la "$CM_BUILD_DIR/composeApp/build/bin/iosArm64/releaseFramework/"
+
+      - name: Generate Xcode Project (XcodeGen)
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [ ! -f "$CM_BUILD_DIR/iosApp/project.yml" ]; then
+            echo "KMP Framework собран успешно! Теперь добавь iosApp/project.yml и входные файлы связки (MainViewController.kt, iOSApp.swift, ContentView.swift, Info.plist) для упаковки .ipa."
+            exit 1
+          fi
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          cd "$CM_BUILD_DIR/iosApp"
+          xcodegen generate
+
+      - name: Archive & Package Unsigned IPA
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/iosApp"
+          xcodebuild archive \
+            -project iosApp.xcodeproj \
+            -scheme iosApp \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -archivePath "$PWD/build/MeshNothing.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+          rm -rf "$CM_BUILD_DIR/build/Payload" "$CM_BUILD_DIR/build/MeshNothing-unsigned.ipa"
+          mkdir -p "$CM_BUILD_DIR/build/Payload"
+          cp -r "$PWD/build/MeshNothing.xcarchive/Products/Applications/"*.app "$CM_BUILD_DIR/build/Payload/"
+          cd "$CM_BUILD_DIR/build"
+          zip -qr MeshNothing-unsigned.ipa Payload
+          ls -lh MeshNothing-unsigned.ipa
+    artifacts:
+      - build/MeshNothing-unsigned.ipa
