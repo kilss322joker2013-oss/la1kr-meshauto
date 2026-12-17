@@ -3,8 +3,6 @@ workflows:
     name: Build iOS IPA (Unsigned)
     max_build_duration: 60
     instance_type: mac_mini_m2
-    # Секция triggering специально не добавлена: запуск вручную кнопкой
-    # Start new build, чтобы не сжигать бесплатные минуты на каждый коммит.
     environment:
       xcode: "16.4"
       java: 17
@@ -12,37 +10,199 @@ workflows:
       cache_paths:
         - $HOME/.gradle/caches
     scripts:
-      - name: Build KMP Framework (Gradle 8.10.2)
+      - name: 1. Generate KMP iOS Entry Point
         script: |
           #!/usr/bin/env bash
           set -euo pipefail
-          java -version
+          mkdir -p "$CM_BUILD_DIR/composeApp/src/iosMain/kotlin/ru/mesh/nothing"
 
+          if ! grep -rq "fun MainViewController" "$CM_BUILD_DIR/composeApp/src/iosMain" 2>/dev/null; then
+            cat <<'EOF' > "$CM_BUILD_DIR/composeApp/src/iosMain/kotlin/ru/mesh/nothing/MainViewController.kt"
+          package ru.mesh.nothing
+
+          import androidx.compose.ui.window.ComposeUIViewController
+
+          fun MainViewController() = ComposeUIViewController {
+              App()
+          }
+          EOF
+            echo "Создан MainViewController.kt"
+          else
+            echo "MainViewController уже существует — пропускаем"
+          fi
+
+      - name: 2. Build KMP Framework (Gradle 8.10.2)
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
           GRADLE_VERSION="8.10.2"
           curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
           rm -rf "/tmp/gradle-${GRADLE_VERSION}"
           unzip -qo /tmp/gradle.zip -d /tmp
           rm -f /tmp/gradle.zip
 
-          "/tmp/gradle-${GRADLE_VERSION}/bin/gradle" --version
           "/tmp/gradle-${GRADLE_VERSION}/bin/gradle" :composeApp:linkReleaseFrameworkIosArm64 --no-daemon
-
-          echo "=== KMP Framework output ==="
           ls -la "$CM_BUILD_DIR/composeApp/build/bin/iosArm64/releaseFramework/"
 
-      - name: Generate Xcode Project (XcodeGen)
+      - name: 3. Generate SwiftUI Wrapper & Xcode Project
         script: |
           #!/usr/bin/env bash
           set -euo pipefail
-          if [ ! -f "$CM_BUILD_DIR/iosApp/project.yml" ]; then
-            echo "KMP Framework собран успешно! Теперь добавь iosApp/project.yml и входные файлы связки (MainViewController.kt, iOSApp.swift, ContentView.swift, Info.plist) для упаковки .ipa."
+
+          FW_PATH="$(find "$CM_BUILD_DIR/composeApp/build/bin/iosArm64/releaseFramework" -maxdepth 1 -name "*.framework" | head -n 1)"
+          if [ -z "$FW_PATH" ]; then
+            echo "Не найден .framework в releaseFramework"
             exit 1
           fi
-          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          FW_NAME="$(basename "$FW_PATH" .framework)"
+          FW_TYPE="$(file -b "$FW_PATH/$FW_NAME")"
+          echo "Framework: $FW_NAME ($FW_TYPE)"
+
+          if echo "$FW_TYPE" | grep -qi "dynamically linked"; then
+            EMBED_FLAG="true"
+          else
+            EMBED_FLAG="false"
+          fi
+          echo "Auto-detected embed: $EMBED_FLAG"
+
+          mkdir -p "$CM_BUILD_DIR/iosApp/iosApp"
+
+          if ! grep -rq --exclude="NothingHardwareAndLiveActivity.swift" "@main" "$CM_BUILD_DIR/iosApp/iosApp" 2>/dev/null; then
+            cat <<'EOF' > "$CM_BUILD_DIR/iosApp/iosApp/iOSApp.swift"
+          import SwiftUI
+
+          @main
+          struct iOSApp: App {
+              var body: some Scene {
+                  WindowGroup {
+                      ContentView()
+                          .preferredColorScheme(.dark)
+                  }
+              }
+          }
+          EOF
+          fi
+
+          if [ ! -f "$CM_BUILD_DIR/iosApp/iosApp/ContentView.swift" ]; then
+            cat <<EOF > "$CM_BUILD_DIR/iosApp/iosApp/ContentView.swift"
+          import SwiftUI
+          import ${FW_NAME}
+
+          struct ComposeView: UIViewControllerRepresentable {
+              func makeUIViewController(context: Context) -> UIViewController {
+                  MainViewControllerKt.MainViewController()
+              }
+
+              func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
+          }
+
+          struct ContentView: View {
+              var body: some View {
+                  ComposeView()
+                      .background(Color.black)
+                      .ignoresSafeArea(.all)
+              }
+          }
+          EOF
+          fi
+
+          if [ ! -f "$CM_BUILD_DIR/iosApp/iosApp/Info.plist" ]; then
+            cat <<'EOF' > "$CM_BUILD_DIR/iosApp/iosApp/Info.plist"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleDevelopmentRegion</key>
+              <string>ru</string>
+              <key>CFBundleDisplayName</key>
+              <string>МЭШ Nothing</string>
+              <key>CFBundleExecutable</key>
+              <string>$(EXECUTABLE_NAME)</string>
+              <key>CFBundleIdentifier</key>
+              <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+              <key>CFBundleInfoDictionaryVersion</key>
+              <string>6.0</string>
+              <key>CFBundleName</key>
+              <string>$(PRODUCT_NAME)</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>CFBundleShortVersionString</key>
+              <string>1.0</string>
+              <key>CFBundleVersion</key>
+              <string>1</string>
+              <key>LSRequiresIPhoneOS</key>
+              <true/>
+              <key>UIRequiredDeviceCapabilities</key>
+              <array>
+                  <string>arm64</string>
+              </array>
+              <key>UILaunchScreen</key>
+              <dict/>
+              <key>UISupportedInterfaceOrientations</key>
+              <array>
+                  <string>UIInterfaceOrientationPortrait</string>
+              </array>
+              <key>CADisableMinimumFrameDurationOnPhone</key>
+              <true/>
+              <key>NSSupportsLiveActivities</key>
+              <true/>
+              <key>NSCameraUsageDescription</key>
+              <string>Доступ к камере и вспышке нужен для сканирования заданий и режима Glyph-фонарика.</string>
+              <key>NSMicrophoneUsageDescription</key>
+              <string>Доступ к микрофону нужен для голосового режима.</string>
+              <key>NSSpeechRecognitionUsageDescription</key>
+              <string>Распознавание речи нужно для голосового режима.</string>
+          </dict>
+          </plist>
+          EOF
+          fi
+
+          cat <<EOF > "$CM_BUILD_DIR/iosApp/project.yml"
+          name: iosApp
+          options:
+            bundleIdPrefix: ru.mesh.nothing
+            deploymentTarget:
+              iOS: "16.2"
+          schemes:
+            iosApp:
+              build:
+                targets:
+                  iosApp: all
+              archive:
+                config: Release
+          targets:
+            iosApp:
+              type: application
+              platform: iOS
+              sources:
+                - path: iosApp
+                  excludes:
+                    - NothingHardwareAndLiveActivity.swift
+                    - Info.plist
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: ru.mesh.nothing.app
+                  PRODUCT_NAME: MeshNothing
+                  INFOPLIST_FILE: iosApp/Info.plist
+                  GENERATE_INFOPLIST_FILE: "NO"
+                  SWIFT_VERSION: "5.9"
+                  TARGETED_DEVICE_FAMILY: "1"
+                  LD_RUNPATH_SEARCH_PATHS: "\$(inherited) @executable_path/Frameworks"
+                  ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+                  CODE_SIGN_STYLE: Manual
+                  CODE_SIGNING_ALLOWED: "NO"
+                  CODE_SIGNING_REQUIRED: "NO"
+                  CODE_SIGN_IDENTITY: ""
+              dependencies:
+                - framework: ../composeApp/build/bin/iosArm64/releaseFramework/${FW_NAME}.framework
+                  embed: ${EMBED_FLAG}
+          EOF
+
+          HOMEBREW_NO_AUTO_UPDATE=1 brew list xcodegen >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           cd "$CM_BUILD_DIR/iosApp"
           xcodegen generate
 
-      - name: Archive & Package Unsigned IPA
+      - name: 4. Archive & Package Unsigned IPA
         script: |
           #!/usr/bin/env bash
           set -euo pipefail
